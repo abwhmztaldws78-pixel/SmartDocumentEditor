@@ -1,0 +1,96 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "*.zip"
+      - ".github/workflows/build-apk.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android 35 SDK
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Extract ZIP
+        run: |
+          mkdir -p source
+          ZIP=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
+          test -n "$ZIP"
+          unzip -q "$ZIP" -d source
+          SETTINGS=$(find source -name settings.gradle.kts | head -n 1)
+          test -n "$SETTINGS"
+          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        run: |
+          cd "$PROJECT_DIR"
+          gradle assembleDebug --stacktrace
+
+      - name: Collect APK
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APK="$(find "$PROJECT_DIR/app/build/outputs/apk/debug" -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          cp "$APK" dist/SmartDocumentEditor-debug.apk
+          ls -lh dist/SmartDocumentEditor-debug.apk
+          sha256sum dist/SmartDocumentEditor-debug.apk | tee dist/SmartDocumentEditor-debug.apk.sha256
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartDocumentEditor-APK
+          path: |
+            dist/SmartDocumentEditor-debug.apk
+            dist/SmartDocumentEditor-debug.apk.sha256
+          if-no-files-found: error
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES="أحدث بناء تلقائي (commit ${GITHUB_SHA}).
+
+          التثبيت على أندرويد:
+          1. نزّل ملف SmartDocumentEditor-debug.apk من هذه الصفحة على جوالك.
+          2. افتح الملف، واسمح بالتثبيت من المتصفح/مدير الملفات إذا طلب النظام ذلك.
+          3. اضغط تثبيت. هذا بناء debug موقّع بمفتاح تصحيح، وليس نسخة متجر."
+          if gh release view apk-latest >/dev/null 2>&1; then
+            gh release edit apk-latest \
+              --title "SmartDocumentEditor APK (أحدث بناء)" \
+              --notes "$NOTES"
+          else
+            gh release create apk-latest \
+              --title "SmartDocumentEditor APK (أحدث بناء)" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA"
+          fi
+          gh release upload apk-latest \
+            dist/SmartDocumentEditor-debug.apk \
+            dist/SmartDocumentEditor-debug.apk.sha256 \
+            --clobber
+          gh release view apk-latest
