@@ -20,6 +20,7 @@ import java.util.Locale
 @Composable fun VoiceBar(vm: MainViewModel) {
  val ctx = LocalContext.current
  var message by remember { mutableStateOf<Int?>(null) }
+ var code by remember { mutableStateOf(0) }
  var heard by remember { mutableStateOf("") }
  var command by remember { mutableStateOf(false) }
  var listening by remember { mutableStateOf(false) }
@@ -51,10 +52,17 @@ import java.util.Locale
  }
  fun listen() {
   if (stt == null) { message = R.string.no_stt; return }
-  tts.stop(); message = null
+  tts.stop(); message = null; code = 0
+  val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+   .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+   .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (arabic) "ar-SA" else "en-US")
   stt.setRecognitionListener(object : RecognitionListener {
    override fun onResults(b: Bundle) { listening = false; b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let(::apply) }
-   override fun onError(error: Int) { listening = false; message = R.string.stt_error }
+   override fun onError(error: Int) {
+    listening = false; message = R.string.stt_error; code = error
+    // 12 = language not supported, 13 = language not downloaded
+    if (Build.VERSION.SDK_INT >= 33 && (error == 12 || error == 13)) stt.triggerModelDownload(request)
+   }
    override fun onReadyForSpeech(p: Bundle?) {}
    override fun onBeginningOfSpeech() {}
    override fun onRmsChanged(r: Float) {}
@@ -64,9 +72,7 @@ import java.util.Locale
    override fun onEvent(t: Int, b: Bundle?) {}
   })
   listening = true
-  stt.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-   .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-   .putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (arabic) "ar-SA" else "en-US"))
+  stt.startListening(request)
  }
  val permission = rememberLauncherForActivityResult(RequestPermission()) { if (it) listen() else message = R.string.no_mic }
  fun start(asCommand: Boolean) { command = asCommand; permission.launch(Manifest.permission.RECORD_AUDIO) }
@@ -78,6 +84,6 @@ import java.util.Locale
   }
   if (listening) Text(stringResource(R.string.listening))
   if (heard.isNotEmpty()) Text(heard)
-  message?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+  message?.let { Text(stringResource(it) + if (code > 0) " ($code)" else "", color = MaterialTheme.colorScheme.error) }
  }
 }
